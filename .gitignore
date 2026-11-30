@@ -6,3 +6,4 @@ install
 *.pdf
 *.log
 *.synctex.gz
+*.pyc
