@@ -1,6 +1,6 @@
 import numpy as np
-from magpy.models import Model
-from magpy.lattice import BravaisLattice, ChainLattice, HoneycombLatticeA, DotLattice
+from magpy.models import Model, transform
+from magpy.lattice import BravaisLattice, ChainLattice, HoneycombLatticeA, DotLattice, SquareLattice
 from magpy.interactions import GammaInteraction, HeisenbergInteraction, KitaevInteraction, ScalarSpinChirality, UniformMagneticField, NthNearestNeighborHeisenbergInteraction, DMInteraction, BiquadraticHeisenbergInteraction
 
 
@@ -112,6 +112,25 @@ def scalar_spin_chirality_threesite():
 
     return mod
 
+
+
+def scalar_spin_chirality_AFM_2d():
+    latt = SquareLattice()
+    inter = [
+        ScalarSpinChirality(
+            BravaisLattice.Site(np.array([0, 0]), 0),
+            BravaisLattice.Site(np.array([1, 0]), 0),
+            BravaisLattice.Site(np.array([0, 1]), 0),
+            J=-1.0,
+        )
+    ]
+    mod = Model(latt, inter, np.array([[0, 0, 0.5]]))
+    mod_magn_unit_cell = transform(
+        mod, np.array([[1, 1], [-1, 1]]), 
+        new_classical_ground_state=np.array([[0, 0, 0.5], [0, 0, -0.5]])
+    )
+
+    return mod_magn_unit_cell
 
 
 def biquadratic_Heisenberg_twosite():
