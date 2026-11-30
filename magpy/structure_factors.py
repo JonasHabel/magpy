@@ -62,18 +62,67 @@ def compute_structure_factor(magnon_greens_functions, momentum, eigvs, model: Mo
 
 
 """
-structure_factor should be of shape (..., 3, 3)
-with spin indices in the lab frame
+Map a momentum given in the embedding frame of the lattice (i.e. with
+lattice.embedding_dim components, as returned by the momentum path / BZ helpers)
+into the 3D spin frame (x, y, z) in which the spin indices of the structure
+factor are expressed.
+
+embedding_to_spin_frame: None or (3, embedding_dim) numpy array
+    columns are the unit vectors of the embedding space expressed in the spin
+    frame. If None, the embedding axes are identified with the first spin axes,
+    i.e. a 1D lattice lies along x and a 2D lattice lies in the xy-plane of the
+    spin frame (zero out-of-plane momentum transfer).
+    E.g. for Kitaev materials (cubic spin axes, honeycomb plane perpendicular
+    to [111]) pass the two in-plane directions in cubic coordinates.
 """
-def apply_kinetic_projector(structure_factor, momentum):
-    kinetic_projector = np.eye(3) - np.outer(momentum, momentum) / momentum.dot(momentum)
+def momentum_in_spin_frame(momentum, embedding_to_spin_frame=None):
+    momentum = np.asarray(momentum, dtype=np.float64)
+    embedding_dim = momentum.shape[-1]
+    if embedding_to_spin_frame is None:
+        if embedding_dim > 3:
+            raise ValueError(f"embedding dimension {embedding_dim} > 3")
+        embedding_to_spin_frame = np.eye(3)[:, :embedding_dim]
+    embedding_to_spin_frame = np.asarray(embedding_to_spin_frame, dtype=np.float64)
+    if embedding_to_spin_frame.shape != (3, embedding_dim):
+        raise ValueError("embedding_to_spin_frame must have shape "
+                         + f"(3, {embedding_dim}), not {embedding_to_spin_frame.shape}")
 
-    return np.einsum("...ab,ab", structure_factor, kinetic_projector)
+    return embedding_to_spin_frame @ momentum
 
 
-def apply_kinetic_projectors(structure_factors, momenta):
-    projected_str_fac = np.zeros(structure_factors.shape[:-2], dtype=np.float64)
-    for n, (str_fac, k) in enumerate(zip(structure_factors, momenta)):
-        projected_str_fac[n] = apply_kinetic_projector(str_fac, k)
-    
-    return projected_str_fac
+"""
+Neutron polarisation factor P_ab(q) = δ_ab - q_a q_b / |q|^2.
+At q = 0 the direction of q is undefined; we return the orientational average
+<δ_ab - q̂_a q̂_b> = 2/3 δ_ab instead of NaN.
+"""
+def get_kinetic_projector(momentum, embedding_to_spin_frame=None, eps=1e-10):
+    q = momentum_in_spin_frame(momentum, embedding_to_spin_frame)
+    q_sq = q.dot(q)
+    if q_sq < eps**2:
+        return 2/3 * np.eye(3)
+
+    return np.eye(3) - np.outer(q, q) / q_sq
+
+
+"""
+structure_factor should be of shape (..., 3, 3)
+with spin indices in the lab frame.
+momentum is the full momentum transfer (not folded back into the first BZ),
+in the embedding frame of the lattice.
+
+returns: (...) float array Σ_ab P_ab(q) S^{ab}(q, ...).
+S^{ab} is hermitian in (a, b) and P is real symmetric, so the result is real.
+"""
+def apply_kinetic_projector(structure_factor, momentum,
+                            embedding_to_spin_frame=None):
+    kinetic_projector = get_kinetic_projector(momentum, embedding_to_spin_frame)
+
+    return np.einsum("...ab,ab->...", structure_factor, kinetic_projector).real
+
+
+def apply_kinetic_projectors(structure_factors, momenta,
+                             embedding_to_spin_frame=None):
+    return np.array([
+        apply_kinetic_projector(str_fac, k, embedding_to_spin_frame)
+        for str_fac, k in zip(structure_factors, momenta)
+    ])
