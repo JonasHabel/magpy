@@ -240,7 +240,10 @@ def test_stacked_KH_interlayer_interaction():
             "Gamma": np.array([0, 0, 0]),
             "Z": np.array([0, 0, 1]),
         })
-    eigw, eigv = LSWT.get_eigensystems_momentum_space(stacked_KH_model_3D, np.array([mom_path.ks]))
+    # FM layers with AFM J_perp: the all-up state is not a local minimum
+    # (negative-energy magnon at Gamma), so the LSWT stability check is skipped
+    eigw, eigv = LSWT.get_eigensystems_momentum_space(
+        stacked_KH_model_3D, np.array([mom_path.ks]), check_stability=False)
     eigw, eigv = eigw[0], eigv[0]
     pass
 

@@ -121,12 +121,51 @@ def normalize_wrt_metric(eigv, metric):
     return eigv_normalized
 
 
+class LSWTInstabilityError(Exception):
+    """
+    The classical state is not a stable local minimum, so LSWT around it is
+    ill-defined: some magnon frequency is complex (dynamical instability) or a
+    particle-like mode (positive eta-norm) has negative energy (energetic
+    instability).
+    """
+
+
+"""
+Raise LSWTInstabilityError if the eigensystem of eta H is not that of a stable
+state. Relative tolerance: |Im w| and the eta-norm sign are only checked for
+modes with |w| > rel_tol * max|w|, so that the numerically split (defective)
+Goldstone modes, whose eta-norm vanishes, are left alone.
+"""
+def check_LSWT_stability(eigw, eigv, metric, rel_tol=1e-6, k=None):
+    scale = max(np.max(np.abs(eigw)), 1.0)
+    tol = rel_tol * scale
+    where = "" if k is None else f" at k = {np.round(np.asarray(k, dtype=float), 6)}"
+
+    max_imag = np.max(np.abs(np.imag(eigw)))
+    if max_imag > tol:
+        raise LSWTInstabilityError(
+            f"complex magnon frequencies{where} (max |Im w| = {max_imag:.3g}): "
+            "the classical state is dynamically unstable")
+
+    eta_norms = np.real(np.einsum("in,ij,jn->n", eigv.conj(), metric, eigv))
+    finite = np.abs(eigw) > tol
+    wrong_sign = finite & (np.sign(eta_norms) != np.sign(np.real(eigw)))
+    if np.any(wrong_sign):
+        raise LSWTInstabilityError(
+            f"magnon with negative energy{where} (w = {np.real(eigw[wrong_sign]).min():.3g} "
+            "with positive eta-norm): the classical state is not a local minimum")
+
+
 """
 Say we have eigenvalues [-2, -1, 0, 0, 1, 2].
 This routine sorts the eigenvalues and corresponding eigenvectors in the order
-[0, 0, 1, -1, 2, -2]. This retains the bogo-metric structure
+[0, 0, 1, -1, 2, -2]. This retains the bogo-metric structure.
+Call check_LSWT_stability first: for a stable state the eigenvalues are real
+and the sign of each eigenvalue equals the sign of its eta-norm, so sorting by
+the sign of the eigenvalue separates particles from holes.
 """
 def __sort_eigensystem(eigw, eigv):
+    eigw = np.real(eigw)    # imaginary parts were checked to vanish
     # isolate blocks of positive, negative and zero eigenvalues and eigenvectors
     eigw_rounded = eigw.copy()
     eigw_rounded[np.abs(np.real(eigw_rounded)) < ENERGY_EPS] = 0
@@ -157,8 +196,8 @@ def __sort_eigensystem(eigw, eigv):
               f"{ENERGY_EPS}) !!!")
     
     if pos_eigw.shape[0] != neg_eigw.shape[0]:
-        print(eigw)
-        raise Exception("LSWT is not well-defined: there might be complex eigenvalues")
+        raise LSWTInstabilityError(
+            f"{len(pos_eigw)} positive vs {len(neg_eigw)} negative eigenvalues: {eigw}")
 
     eigw_sorted[0:zero_block_idx] = zero_eigw
     eigv_sorted[:, 0:zero_block_idx] = zero_eigv
@@ -178,7 +217,7 @@ def get_eigensystem_momentum_space(
         model: Model, k=None, 
         LSWT_Hamiltonian_real_space=None, 
         LSWT_Hamiltonian_momentum_space_BdG=None, 
-        orthonormalize=True):
+        orthonormalize=True, check_stability=True):
     num_sites_unit_cell = model.lattice.num_sites_unit_cell
     bogo_metric = BOGO_METRIC(num_sites_unit_cell)
 
@@ -188,6 +227,8 @@ def get_eigensystem_momentum_space(
         else LSWT_Hamiltonian_momentum_space_BdG
 
     eigw, eigv = np.linalg.eig(bogo_metric @ H_k)
+    if check_stability:
+        check_LSWT_stability(eigw, eigv, bogo_metric, k=k)
     # idx = eigw.argsort()
     # eigw, eigv = eigw[idx], eigv[:, idx]
     eigw, eigv = __sort_eigensystem(eigw, eigv)
@@ -208,7 +249,8 @@ def get_eigensystem_momentum_space(
     targets=(Target(arg_idx=1, first_momentum_idx=0, is_tensor=False),)
 )
 def get_eigensystems_momentum_space(
-        model: Model, k_arrays, LSWT_Hamiltonian_real_space=None):
+        model: Model, k_arrays, LSWT_Hamiltonian_real_space=None,
+        check_stability=True):
     # if isinstance(momenta, Momenta):
     #     assert momenta.num_momenta == 1
     #     ks = momenta.collapse()[0]
@@ -230,7 +272,8 @@ def get_eigensystems_momentum_space(
         for k_idx, k in enumerate(k_array):
             eigws_for_k_array[k_idx], eigvs_for_k_array[k_idx] = \
                 get_eigensystem_momentum_space(
-                    model, k, LSWT_Hamiltonian_real_space)
+                    model, k, LSWT_Hamiltonian_real_space,
+                    check_stability=check_stability)
         
         eigws.append(eigws_for_k_array)
         eigvs.append(eigvs_for_k_array)
