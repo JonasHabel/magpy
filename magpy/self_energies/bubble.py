@@ -141,6 +141,18 @@ def compute_one_magnon_self_energy_from_vertices_without_prefactor(
         .reshape((num_ks_BZ, num_bands**2, dim_in_leg))
     cubic_vert_right_flat = cubic_vert_right \
         .reshape((num_ks_BZ, num_bands**2, dim_out_leg))
+    # TODO (known bug, deferred): the intermediate-state energies are only right
+    # for hole legs. Leg 0 is labelled by -k-q, leg 1 by q. A particle leg
+    # labelled by p is the magnon at -p, so it needs omega(-p), which is
+    # -energies[..., 1::2] at p, not energies[..., 0::2] = omega(p). Wrong for
+    # the pp bubble (and ph/hp at T > 0) whenever omega(p) != omega(-p),
+    # e.g. with DM interactions; exact for reciprocal spectra. Proposed fix:
+    #   def leg_energies(energies, ph_idx):
+    #       e = -energies[..., 1::2] if ph_idx == 1 else energies[..., 0::2]
+    #       return e.reshape((num_ks_BZ, num_bands))
+    #   pos_energies_minus_k_minus_BZ_flat = leg_energies(
+    #       energies_minus_k_minus_BZ, ph_idxs_intermediate_state[0])
+    #   pos_energies_BZ_flat = leg_energies(energies_BZ, ph_idxs_intermediate_state[1])
     pos_energies_BZ_flat = energies_BZ[..., ::2] \
         .reshape((num_ks_BZ, num_bands))
     pos_energies_minus_k_minus_BZ_flat = energies_minus_k_minus_BZ[..., ::2] \
