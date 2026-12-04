@@ -63,7 +63,7 @@ def compute_magnon_Hamiltonian(model: Model, order: int, output_compression=None
 def compute_magnon_Hamiltonian_1site_interaction(inter: Interaction, S, order: int):
     spin_int_tensor = inter.interaction_tensor
     site = inter.sites[0]
-    S_i = S[0]
+    S_i = S[site.subl_idx]
     magnon_BdG_tensor = np.zeros((2,)*order, dtype=np.complex128)
     
     if order == 0:
