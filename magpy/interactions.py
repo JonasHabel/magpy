@@ -2,7 +2,6 @@ import numpy as np
 from .lattice import BravaisLattice, HoneycombLatticeA, HoneycombLatticeB
 from . import util
 from .util import LEVI_CIVITA, ENERGY_EPS
-from collections import Counter
 
 class Interaction:
     """
@@ -78,6 +77,12 @@ We may choose it such that the ID of two interactions a and b is equal IFF
    permutation p such that moving a.sites[i] by V yields b.sites[p(i)] for all i
 The compression ratio increases from 1. through 4.
 """
+# Hashable key of a site, compared by value. Used both as the building block
+# of interaction IDs and to order sites consistently.
+def _site_key(site):
+    return (int(site.subl_idx), *(int(c) for c in site.bravais_coords))
+
+
 def compress(interactions, /, permute=False, translate=False):
     if len(interactions) == 0:
         return []
@@ -95,14 +100,18 @@ def compress(interactions, /, permute=False, translate=False):
         center_bravais_offset = np.floor(center).astype(np.int64)
         return center_bravais_offset
 
+    # The ID is the tuple of site keys itself, not its hash: dict lookups then
+    # compare IDs by value, so sites whose hashes collide (e.g. hash(-1) ==
+    # hash(-2)) are never merged.
     def get_id(inter):
-        x = tuple(inter.sites)
-        if translate and len(inter.sites) >= 1:
-            center_bravais_offset = get_center_of_mass_Bravais_offset(x)
-            x = tuple(site.translate(-center_bravais_offset) for site in x)
+        sites = inter.sites
+        if translate and len(sites) >= 1:
+            center_bravais_offset = get_center_of_mass_Bravais_offset(sites)
+            sites = [site.translate(-center_bravais_offset) for site in sites]
+        x = tuple(_site_key(site) for site in sites)
         if permute:
-            x = frozenset(Counter(x).items())
-        return hash(x)
+            x = tuple(sorted(x))  # canonical form of the multiset of sites
+        return x
 
     # translate sites of inter so that their center of mass is in the same
     # unit cell as the center of mass of the sites of reference_inter
@@ -114,12 +123,17 @@ def compress(interactions, /, permute=False, translate=False):
             for site in inter.sites
         )
     
+    # Sort both site lists by site key; the k-th sorted site of inter is the
+    # k-th sorted site of reference_inter, so axis sites_sorting_idxs[k] of
+    # inter's tensor is moved to position ref_sites_sorting_idxs[k].
+    # sorted() is stable: repeated sites keep their relative order, i.e.,
+    # same-site (non-commuting) operators are never reordered.
     def sort_interaction_tensor_axes(inter, reference_inter):
         translated_sites = get_translated_sites(inter, reference_inter)
-        sites_hashes = np.array([hash(site) for site in translated_sites])
-        ref_sites_hashes = np.array([hash(site) for site in reference_inter.sites])
-        sites_sorting_idxs = sites_hashes.argsort()
-        ref_sites_sorting_idxs = ref_sites_hashes.argsort()
+        keys = [_site_key(site) for site in translated_sites]
+        ref_keys = [_site_key(site) for site in reference_inter.sites]
+        sites_sorting_idxs = sorted(range(len(keys)), key=keys.__getitem__)
+        ref_sites_sorting_idxs = sorted(range(len(ref_keys)), key=ref_keys.__getitem__)
         sorted_int_tensor = np.moveaxis(
             inter.interaction_tensor,
             source=sites_sorting_idxs,
@@ -131,22 +145,6 @@ def compress(interactions, /, permute=False, translate=False):
     interactions_by_id = {}
 
     for inter in interactions:
-        # sites_hashes = np.array([hash(site) for site in inter.sites])
-        # sites_sorting_idxs = sites_hashes.argsort()
-        # sorted_site_hashes = tuple(sites_hashes[sites_sorting_idxs])
-        # sorted_int_tensor = inter.interaction_tensor.transpose(sites_sorting_idxs)
-        # 
-        # if sorted_site_hashes in interactions_by_id:
-        #     # NOTE: int_tensors_by_sites[sites] += inter.interaction_tensor
-        #     # does not work for some reason.
-        #     interactions_by_id[sorted_site_hashes].interaction_tensor \
-        #         += sorted_int_tensor
-        # else:
-        #     sorted_sites = tuple(inter.sites[i] for i in sites_sorting_idxs)
-        #     interactions_by_id[sorted_site_hashes] = Interaction(
-        #         sites=sorted_sites,
-        #         interaction_tensor=inter.interaction_tensor,
-        #     )
         inter_id = get_id(inter)
         if inter_id in interactions_by_id:
             reference_inter = interactions_by_id[inter_id]

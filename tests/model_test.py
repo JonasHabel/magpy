@@ -3,6 +3,7 @@ from magpy import lattice
 from magpy.largeS import LSWT, real_space
 from magpy import interactions
 import numpy as np
+import pytest
 
 from magpy.momenta_utils import Momenta
 
@@ -675,6 +676,79 @@ def test_compression_DMI():
     assert len(compressed_interactions) == 1
     assert compressed_interactions[0].sites == J.sites
     assert np.all(compressed_interactions[0].interaction_tensor == expected_interaction_tensor)
+
+
+def _site(coords, subl_idx=0):
+    return lattice.BravaisLattice.Site(np.array(coords), sublattice_index=subl_idx)
+
+
+@pytest.mark.parametrize("permute", [False, True])
+def test_compression_hash_collision(permute):
+    # hash(-1) == hash(-2) in CPython, so both site tuples have the same hash.
+    # They are different bonds and must not be merged.
+    J_a = interactions.Interaction([_site([0, 0]), _site([1, -1])], 1.0*np.eye(3))
+    J_b = interactions.Interaction([_site([0, 0]), _site([1, -2])], 2.0*np.eye(3))
+    assert hash(tuple(J_a.sites)) == hash(tuple(J_b.sites))
+
+    compressed = interactions.compress([J_a, J_b], permute=permute)
+
+    assert len(compressed) == 2
+    assert compressed[0] == J_a
+    assert compressed[1] == J_b
+
+
+@pytest.mark.parametrize("permute", [False, True])
+@pytest.mark.parametrize("translate", [False, True])
+def test_compression_square_J1_J2_J3(permute, translate):
+    # all 12 bonds of the square lattice J1-J2-J3 model are inequivalent
+    latt = lattice.SquareLattice()
+    inter = []
+    for n, J in [(1, 1.0), (2, 2.0), (3, 3.0)]:
+        inter += interactions.NthNearestNeighborHeisenbergInteraction(latt, n, J=J).interactions
+
+    compressed = interactions.compress(
+        [i.copy() for i in inter], permute=permute, translate=translate)
+
+    assert len(compressed) == len(inter) == 12
+    assert sorted(float(i.interaction_tensor[0, 0]) for i in compressed) \
+        == sorted(float(i.interaction_tensor[0, 0]) for i in inter)
+
+
+def test_compression_colliding_sites_within_interaction():
+    # the two sites of each interaction have colliding hashes; with
+    # permute=True the axes must still be matched by site, not by hash
+    D = np.array([0.0, 0.0, 0.3])
+    a, b = _site([-1]), _site([-2])
+    J = interactions.Interaction([a, b], 1.0*np.eye(3))
+    DMI = interactions.Interaction(
+        [b, a], interactions.TWO_SPIN_INT_TENSORS["DM"](D))
+
+    compressed = interactions.compress([J, DMI], permute=True)
+
+    assert len(compressed) == 1
+    assert compressed[0].sites == [a, b]
+    assert np.allclose(
+        compressed[0].interaction_tensor,
+        J.interaction_tensor + DMI.interaction_tensor.T)
+
+
+def test_compression_keeps_order_of_same_site_operators():
+    # S_s^a S_t^b S_s^c == S_s^a S_s^c S_t^b: moving t is allowed, but the
+    # two (non-commuting) operators on s must keep their order
+    s, t = _site([0]), _site([1])
+    rng = np.random.default_rng(0)
+    T_ref = rng.normal(size=(3, 3, 3))
+    T = rng.normal(size=(3, 3, 3))
+    ref = interactions.Interaction([s, s, t], T_ref)
+    inter = interactions.Interaction([s, t, s], T)
+
+    compressed = interactions.compress([ref, inter], permute=True)
+
+    assert len(compressed) == 1
+    assert compressed[0].sites == [s, s, t]
+    assert np.allclose(
+        compressed[0].interaction_tensor,
+        T_ref + np.einsum("abc->acb", T))
 
 
 
