@@ -32,7 +32,8 @@ def compute_susceptibility(
     """
     frequencies: (num_freqs,) numpy array
     eigensystem_k: LSWT eigensystem at the external momentum k = Q
-    eigensystem_BZ: LSWT eigensystem on a BZ grid, for the loops <a^† a> and <a a>
+    eigensystem_BZ: LSWT eigensystem on a BZ grid, for the loops <a^† a> and <a a>.
+        If None, the 1/S correction δW of the vertices is neglected.
     reg: float
         the broadening 0^+, only used if magnon_greens_functions is None
     magnon_greens_functions: None or (num_freqs, 2*num_bands, 2*num_bands) numpy array
@@ -47,11 +48,13 @@ def compute_susceptibility(
     greens_functions = compute_greens_functions_sublattice_basis(
         frequencies, eigensystem_k, reg, magnon_greens_functions)
 
-    # dress only one vertex at a time: W0 G W + W G W0 - W0 G W0
-    W0, delta_W = compute_effective_vertex(model, eigensystem_BZ)
-    chi = W0 @ greens_functions @ W0 \
-        + W0 @ greens_functions @ delta_W \
-        + delta_W @ greens_functions @ W0
+    W0 = compute_bare_vertex(model)
+    chi = W0 @ greens_functions @ W0
+
+    if eigensystem_BZ is not None:
+        # dress only one vertex at a time: W0 G W + W G W0 - W0 G W0
+        delta_W = compute_vertex_correction(model, eigensystem_BZ)
+        chi += W0 @ greens_functions @ delta_W + delta_W @ greens_functions @ W0
 
     hadamard = np.kron(np.eye(num_subl), HADAMARD)
     chi = hadamard @ chi @ hadamard.conj().T
@@ -60,26 +63,35 @@ def compute_susceptibility(
     return chi.reshape((-1, num_subl, 2, num_subl, 2)).transpose((0, 4, 2, 3, 1))
 
 
-def compute_effective_vertex(model: Model, eigensystem_BZ):
+def compute_bare_vertex(model: Model):
     """
-    Effective vertex W = W0 + δW of the transverse spin components,
-        (S_s^{+'}, S_s^{-'}) = W (a_s, a_s^†),
-    where δW is the Hartree-Fock decoupling of the cubic Holstein-Primakoff term.
+    Bare vertex W0 of the transverse spin components,
+        (S_s^{+'}, S_s^{-'}) = W (a_s, a_s^†),    W = W0 + δW.
 
-    returns: W0, δW, each a (2*num_sublattices, 2*num_sublattices) numpy array
+    returns: (2*num_sublattices, 2*num_sublattices) numpy array
+    """
+    S = model.get_onsite_spin_quantum_numbers()
+
+    return np.diag(np.repeat(LARGE_S_EXPANSION_COEFF[0] * np.sqrt(S), 2)) \
+        .astype(np.complex128)
+
+
+def compute_vertex_correction(model: Model, eigensystem_BZ):
+    """
+    1/S correction δW to the bare vertex, see compute_bare_vertex: the Hartree-Fock
+    decoupling of the cubic Holstein-Primakoff term.
+
+    returns: (2*num_sublattices, 2*num_sublattices) numpy array
     """
     S = model.get_onsite_spin_quantum_numbers()
     occupations, pairings = compute_local_magnon_correlators(eigensystem_BZ)
-    coeff_linear, coeff_cubic = LARGE_S_EXPANSION_COEFF[:2]
-
-    W0 = np.diag(np.repeat(coeff_linear * np.sqrt(S), 2)).astype(np.complex128)
-    delta_W = np.zeros(W0.shape, dtype=np.complex128)
+    delta_W = np.zeros((2*len(S), 2*len(S)), dtype=np.complex128)
 
     for s, (n, delta) in enumerate(zip(occupations, pairings)):
-        delta_W[2*s:2*s+2, 2*s:2*s+2] = coeff_cubic / np.sqrt(S[s]) \
+        delta_W[2*s:2*s+2, 2*s:2*s+2] = LARGE_S_EXPANSION_COEFF[1] / np.sqrt(S[s]) \
             * np.array([[2*n, delta], [np.conj(delta), 2*n]])
 
-    return W0, delta_W
+    return delta_W
 
 
 def compute_local_magnon_correlators(eigensystem_BZ):

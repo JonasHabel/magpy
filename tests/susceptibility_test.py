@@ -273,6 +273,10 @@ def test_tr_tr_against_exact_diagonalization(num_subl, num_cells, m):
     # the 1/S correction is small, so check it separately
     assert_close(chi - expected_leading, expected_correction, rel_tol=1e-3)
 
+    chi_leading = susceptibility_tr_tr.compute_susceptibility(
+        model, FREQS, eigensystem_k, None, REG)
+    assert_close(chi_leading, expected_leading, rel_tol=1e-6)
+
 
 @pytest.mark.parametrize("num_subl, num_cells, m", CLUSTERS)
 def test_long_long_against_exact_diagonalization(num_subl, num_cells, m):
@@ -340,6 +344,39 @@ def test_tr_long_against_exact_diagonalization(num_subl, num_cells, m):
     assert_close(condensate, expected_condensate)
     assert_close(chi_tr_long, expected_tr_long)
     assert_close(chi_long_tr, expected_long_tr)
+
+
+def test_tr_long_contributions_can_be_switched_off():
+    """
+    The sum of bubble and condensate is compared to exact diagonalization above. The
+    condensate is a rotation of the spins, so on its own it must give
+    S^{z'} -> -(<a^†> a + <a> a^†) inserted into the transverse susceptibility.
+    """
+    model = generic_chain(2)
+    *eigensystems, cubic_verts = \
+        compute_eigensystems_and_cubic_verts(model, np.array([0.7]), (3,))
+    eigensystem_k, eigensystem_BZ, _ = eigensystems
+    commutator_terms = compute_cubic_commutator_terms(model, (3,), eigensystem_BZ)
+
+    def compute_chi(*vertices):
+        return np.array(susceptibility_tr_long.compute_susceptibility(
+            model, FREQS, *eigensystems, *vertices, REG))
+
+    full = compute_chi(cubic_verts, commutator_terms)
+    bubble = compute_chi(cubic_verts, None)
+    condensate = compute_chi(None, commutator_terms)
+    assert_close(bubble + condensate, full, rel_tol=1e-12)
+    assert np.all(compute_chi(None, None) == 0)
+
+    # S^{z'} = -(<a^†> a + <a> a^†) = -2 (Re<a> S^{x'} + Im<a> S^{y'}) / sqrt(2S)
+    a = susceptibility_tr_long.compute_magnon_condensate(eigensystem_BZ, commutator_terms)
+    S = model.get_onsite_spin_quantum_numbers()
+    canting = -2 * np.array([a.real, a.imag]) / np.sqrt(2*S)
+    chi_tr_tr = susceptibility_tr_tr.compute_susceptibility(
+        model, FREQS, eigensystem_k, None, REG)
+    expected_tr_long = np.einsum("wabst,bt->wast", chi_tr_tr, canting)
+    expected_long_tr = np.einsum("wabst,as->wbst", chi_tr_tr, canting)
+    assert_close(condensate, np.array([expected_tr_long, expected_long_tr]), rel_tol=1e-10)
 
 
 def test_gauge_invariance():

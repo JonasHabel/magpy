@@ -6,6 +6,7 @@ which are both of first order in the cubic magnon interaction H_3:
 - condensate: H_3 induces a magnon condensate <a>, i.e., it cants the spins away from
   their classical direction. Then, S^{z'} couples to a single magnon,
   S^{z'} -> -(<a^†> a + <a> a^†).
+Each of the two can be switched off by passing None for the vertices it is made of.
 
 See susceptibility_tr_tr.py for the conventions.
 """
@@ -34,17 +35,19 @@ def compute_susceptibility(
         momentum must be q = 0, as for Momenta.of_BZ
     eigensystem_minus_k_minus_BZ: LSWT eigensystem at -k-q, for the same loop
         momenta q in the same order
-    cubic_verts: (2**3, ..., num_bands, num_bands, num_bands) numpy array
+    cubic_verts: None or (2**3, ..., num_bands, num_bands, num_bands) numpy array
         cubic magnon vertices in the LSWT eigenbasis with legs (-k-q, q, k), as for
         self_energies.bubble, i.e., the output of
         normal_order.normal_order_and_symmetrize_magnon_Hamiltonians. They must
         have been computed with the same eigenvectors as in the eigensystems (gauge!)
-    cubic_commutator_terms: (2, num_bands) numpy array
+        If None, the bubble is neglected.
+    cubic_commutator_terms: None or (2, num_bands) numpy array
         the linear magnon terms that remain when H_3 is normal-ordered in the LSWT
         eigenbasis at q = 0, summed over the BZ grid, as for self_energies.tadpole,
         i.e., normal_order.compute_commutator_terms_with_permutations followed by
         normal_order.normal_order_and_symmetrize_magnon_Hamiltonians. The same
         remark on the eigenvectors applies.
+        If None, the condensate is neglected.
     reg: float
         the broadening 0^+
     magnon_greens_functions: None or (num_freqs, 2*num_bands, 2*num_bands) numpy array
@@ -73,10 +76,16 @@ def compute_susceptibility(
     # S^{z'} at the earlier time: the vertex is to the right of the magnon line, and
     # <<V^†; S^{z'}>>_{ω + i0^+} = (<<S^{z'}; V>>_{ω - i0^+})^†
     complex_freqs = np.concatenate([frequencies + 1j*reg, frequencies - 1j*reg])
-    vertices = compute_effective_longitudinal_vertex(
-        complex_freqs, eigensystem_k, eigensystem_BZ,
-        eigensystem_minus_k_minus_BZ, cubic_verts)
-    vertices += compute_condensate_vertex(eigensystem_BZ, cubic_commutator_terms)
+    vertices = np.zeros((2*num_freqs, num_subl, 2*num_subl), dtype=np.complex128)
+
+    if cubic_verts is not None:
+        vertices += compute_effective_longitudinal_vertex(
+            complex_freqs, eigensystem_k, eigensystem_BZ,
+            eigensystem_minus_k_minus_BZ, cubic_verts)
+
+    if cubic_commutator_terms is not None:
+        vertices += compute_condensate_vertex(eigensystem_BZ, cubic_commutator_terms)
+
     vertex_left = vertices[:num_freqs]
     vertex_right = vertices[num_freqs:].conj().transpose((0, 2, 1))
 
