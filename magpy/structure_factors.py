@@ -1,64 +1,72 @@
 import numpy as np
-from scipy.linalg import block_diag
 from magpy.models import Model
 
 
 """
-magnon_greens_functions = [
-    [<a a^†>], [<a a>],
-    [<a^† a^†>], [<a^† a],
-]
+Zero-temperature dynamical structure factor from the magnetic susceptibilities,
+    S^{αβ}(ω, Q) = i (χ^{αβ}(ω, Q) - (χ^{βα}(ω, Q))^*),
+    χ^{αβ}(ω, Q) = Σ_{α'β'} Σ_{ss'} O_s^{αα'} O_{s'}^{ββ'} exp(iQ(δ_s - δ_{s'})) χ^{α'β'}_{ss'}(ω, Q),
+where O_s rotates from the local spin frame (x', y', z') of sublattice s to the lab
+frame (x, y, z), and δ_s are the sublattice offsets. The first spin index α belongs to
+the spin operator at the earlier time, the second one β to that at the later time.
 
+The sublattice-resolved susceptibilities χ^{α'β'}_{ss'} in the local spin frame are
+those computed by the modules in magpy.susceptibilities. The longitudinal ones are
+optional; contributions which are not given are neglected.
+
+chi_tr_tr: (num_freqs, 2, 2, num_sublattices, num_sublattices) numpy array
+    indices [ω, α', β', s, s'], α', β' in (x', y')
+momentum: (embedding_dim,) numpy array
+    the full momentum transfer Q (not folded back into the first BZ)
+chi_tr_long, chi_long_tr: None or (num_freqs, 2, num_sublattices, num_sublattices) numpy array
+    χ^{α'z'} with indices [ω, α', s, s'] and χ^{z'β'} with indices [ω, β', s, s'].
+    Must be given together, otherwise S^{αβ} would not be hermitian.
+chi_long_long: None or (num_freqs, num_sublattices, num_sublattices) numpy array
+    χ^{z'z'} with indices [ω, s, s']
+
+returns: (num_freqs, 3, 3) numpy array
+    S^{αβ}(ω, Q) with indices [ω, α, β] in the lab frame, hermitian in (α, β).
+    Note: structure_factors_old.compute_structure_factor returns [ω, β, α].
 """
-def compute_structure_factor(magnon_greens_functions, momentum, eigvs, model: Model):
-    assert len(magnon_greens_functions.shape) == 3
-    assert len(eigvs.shape) == 2
-    assert magnon_greens_functions.shape[1] % 2 == 0
+def compute_structure_factor(
+    chi_tr_tr, momentum, model: Model, *,
+    chi_tr_long=None, chi_long_tr=None, chi_long_long=None,
+):
+    if (chi_tr_long is None) != (chi_long_tr is None):
+        raise ValueError("chi_tr_long and chi_long_tr must be given together")
 
-    num_freqs = magnon_greens_functions.shape[0]
-    num_bands = magnon_greens_functions.shape[1] // 2
+    num_freqs = len(chi_tr_tr)
+    num_subl = model.lattice.num_sites_unit_cell
+    TR, LONG = slice(0, 2), 2
 
-    assert magnon_greens_functions.shape[2] == 2*num_bands
-    assert eigvs.shape[0] == eigvs.shape[1] == 2*num_bands
+    # collect all components in the local spin frame, indices [ω, α', β', s, s']
+    chi_local_frame = np.zeros((num_freqs, 3, 3, num_subl, num_subl), dtype=np.complex128)
 
-    eigvs_conj = eigvs.T.conj()
-    Hadamard = np.kron(np.eye(num_bands), np.array([[1, 1], [-1j, 1j]]))
-    gs_rot_mat = model.compute_ground_state_rotation_matrices()[:, :, 0:2]
-    gs_rot_mat_block = block_diag(*gs_rot_mat)
+    for spin_idxs, chi in (
+        ((TR, TR), chi_tr_tr),
+        ((TR, LONG), chi_tr_long),
+        ((LONG, TR), chi_long_tr),
+        ((LONG, LONG), chi_long_long),
+    ):
+        if chi is None:
+            continue
 
-    # we need to transpose here because we accidentally chose a suboptimal
-    # convention for the indices of the Green's function: G[..., in, out]
-    # where the "standard" convention is G[..., out, in]
-    GF_eigenspace_basis = magnon_greens_functions.transpose((0, 2, 1))
-    GF_sublattice_basis = \
-        np.einsum("sn,...nm,mt->...st", eigvs, GF_eigenspace_basis, eigvs_conj)
-    GF_spin_basis_rotated_frame = \
-        np.einsum("as,...st,tb->...ab", Hadamard, GF_sublattice_basis, Hadamard.T.conj())
-    GF_spin_basis_lab_frame = \
-        np.einsum("Aa,...ab,bB->...AB", gs_rot_mat_block, GF_spin_basis_rotated_frame, gs_rot_mat_block.T)
+        component = chi_local_frame[(slice(None), *spin_idxs)]
+        if chi.shape != component.shape:
+            raise ValueError(f"susceptibility must have shape {component.shape}, "
+                             f"not {chi.shape}")
+        component[:] = chi
 
-    S = model.get_onsite_spin_quantum_numbers()
-    sublattice_offsets = model.lattice.sublattices
-    u = np.sqrt(S) * np.exp(1j*sublattice_offsets.dot(momentum)) # the sublattice structure factor
+    # rotate to the lab frame and sum over the sublattices
+    rotations = model.compute_ground_state_rotation_matrices()
+    phases = np.exp(1j * model.lattice.sublattices @ np.asarray(momentum))
+    rotations_with_phases = phases[:, np.newaxis, np.newaxis] * rotations
+    chi_lab_frame = np.einsum(
+        "sAa,tBb,wabst->wAB",
+        rotations_with_phases, rotations_with_phases.conj(), chi_local_frame,
+        optimize=True)
 
-    # S_{αβ}(ω)   (α,β = x,y,z)
-    structure_factor = np.zeros((num_freqs, 3, 3), dtype=np.complex128)
-
-    for n, GF_for_freq in enumerate(GF_spin_basis_lab_frame):
-        # the "missing" minus sign in front of 0.5j is correct because our Greens function is
-        # actually defined as -1/(w - E - Sigma)
-        GF_antiherm = 0.5j * (GF_for_freq - GF_for_freq.T.conj())
-
-        # reshaped axes: (sublattice_i, spin-dir_i, sublattice_j, spin-dir_j)
-        # where spin-dir_i and spin-dir_j are in the lab frame (x, y, z)
-        structure_factor[n] = \
-            np.einsum("s,t,satb->ab", u.conj(), u, GF_antiherm.reshape((num_bands, 3, num_bands, 3)))
-        #structure_factor[n] = np.sum(
-        #    struct_fact_sublattice,
-        #    axis=(0, 2),
-        #)   # sum over sublattices
-
-    return structure_factor
+    return 1j * (chi_lab_frame - chi_lab_frame.conj().transpose((0, 2, 1)))
 
 
 """

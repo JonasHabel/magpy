@@ -3,7 +3,7 @@ from magpy.lattice import HoneycombLatticeA
 from magpy.interactions import KitaevInteraction, UniformMagneticField
 from magpy.greens_functions import *
 from magpy.spectral_function import *
-from magpy.structure_factors import *
+from magpy.structure_factors_old import *
 from magpy.largeS import LSWT
 from magpy.momenta_utils import Momenta
 from magpy.util import PAULI_MATRICES
