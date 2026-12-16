@@ -1,12 +1,13 @@
 """
 Transverse-longitudinal magnetic susceptibilities to leading order in 1/S at zero
-temperature: a (renormalized) magnon line which decays, via the cubic magnon
-interaction H_3, into the two-magnon bubble that is probed by S^{z'}.
+temperature. A (renormalized) magnon line is probed by S^{z'} = S - a^† a in two ways,
+which are both of first order in the cubic magnon interaction H_3:
+- bubble: the magnon decays via H_3 into the two-magnon bubble.
+- condensate: H_3 induces a magnon condensate <a>, i.e., it cants the spins away from
+  their classical direction. Then, S^{z'} couples to a single magnon,
+  S^{z'} -> -(<a^†> a + <a> a^†).
 
 See susceptibility_tr_tr.py for the conventions.
-
-Not included: the diagram where S^{z'} = S - a^† a couples to the magnon line
-through the magnon condensate, -(<a^†> a + <a> a^†).
 """
 
 import numpy as np
@@ -23,13 +24,14 @@ from magpy.util import BOGO_METRIC, LARGE_S_EXPANSION_COEFF
 def compute_susceptibility(
     model: Model, frequencies,
     eigensystem_k, eigensystem_BZ, eigensystem_minus_k_minus_BZ,
-    cubic_verts, reg,
+    cubic_verts, cubic_commutator_terms, reg,
     magnon_greens_functions=None,
 ):
     """
     frequencies: (num_freqs,) numpy array
     eigensystem_k: LSWT eigensystem at the external momentum k = Q
-    eigensystem_BZ: LSWT eigensystem at the loop momenta q on a BZ grid
+    eigensystem_BZ: LSWT eigensystem at the loop momenta q on a BZ grid, whose first
+        momentum must be q = 0, as for Momenta.of_BZ
     eigensystem_minus_k_minus_BZ: LSWT eigensystem at -k-q, for the same loop
         momenta q in the same order
     cubic_verts: (2**3, ..., num_bands, num_bands, num_bands) numpy array
@@ -37,6 +39,12 @@ def compute_susceptibility(
         self_energies.bubble, i.e., the output of
         normal_order.normal_order_and_symmetrize_magnon_Hamiltonians. They must
         have been computed with the same eigenvectors as in the eigensystems (gauge!)
+    cubic_commutator_terms: (2, num_bands) numpy array
+        the linear magnon terms that remain when H_3 is normal-ordered in the LSWT
+        eigenbasis at q = 0, summed over the BZ grid, as for self_energies.tadpole,
+        i.e., normal_order.compute_commutator_terms_with_permutations followed by
+        normal_order.normal_order_and_symmetrize_magnon_Hamiltonians. The same
+        remark on the eigenvectors applies.
     reg: float
         the broadening 0^+
     magnon_greens_functions: None or (num_freqs, 2*num_bands, 2*num_bands) numpy array
@@ -68,6 +76,7 @@ def compute_susceptibility(
     vertices = compute_effective_longitudinal_vertex(
         complex_freqs, eigensystem_k, eigensystem_BZ,
         eigensystem_minus_k_minus_BZ, cubic_verts)
+    vertices += compute_condensate_vertex(eigensystem_BZ, cubic_commutator_terms)
     vertex_left = vertices[:num_freqs]
     vertex_right = vertices[num_freqs:].conj().transpose((0, 2, 1))
 
@@ -90,9 +99,10 @@ def compute_effective_longitudinal_vertex(
     """
     One-loop effective vertex W(z, Q) of the longitudinal spin component,
         S_s^{z'} -> Σ_ν W_{sν}(z, Q) Φ_{Q,ν},    Φ_Q = (a_{Q,1}, a_{-Q,1}^†, ...).
-    It is the linear response of S^{z'} = S - a^† a to H_3 = Σ_{Qν} V_{Qν} Φ_{Q,ν},
+    It is the linear response of S^{z'} = S - a^† a to V_{Qν} = ∂H_3/∂Φ_{Q,ν},
         W_{sν}(z, Q) = <<S_s^{z'}; V_{Qν}>>_z,
-    evaluated with the free two-magnon bubble.
+    evaluated with the free two-magnon bubble. The contribution of the magnon
+    condensate is not included here, see compute_condensate_vertex.
 
     complex_freqs: (num_freqs,) numpy array
         z = ω + i0^+ (ω - i0^+) yields the retarded (advanced) vertex
@@ -153,3 +163,50 @@ def combine_external_leg(cubic_verts, ph_idx_loop):
             * verts[ph_idx_loop, ph_idx_loop, ph_idx_ext].transpose((0, 2, 1))
 
     return combined
+
+
+def compute_condensate_vertex(eigensystem_BZ, cubic_commutator_terms):
+    """
+    Vertex of S^{z'} = S - a^† a with one leg in the magnon condensate,
+        S_s^{z'} -> -(<a_s^†> a_s + <a_s> a_s^†) = Σ_ν W_{sν} Φ_{Q,ν}.
+    It depends neither on the frequency nor on Q.
+
+    returns: (num_sublattices, 2*num_sublattices) numpy array
+    """
+    condensate = compute_magnon_condensate(eigensystem_BZ, cubic_commutator_terms)
+    num_subl = len(condensate)
+    subl_idxs = np.arange(num_subl)
+
+    vertex = np.zeros((num_subl, 2*num_subl), dtype=np.complex128)
+    vertex[subl_idxs, 2*subl_idxs] = -condensate.conj()
+    vertex[subl_idxs, 2*subl_idxs + 1] = -condensate
+
+    return vertex
+
+
+def compute_magnon_condensate(eigensystem_BZ, cubic_commutator_terms):
+    """
+    Magnon condensate <a_s> to first order in H_3: the static linear response to the
+    terms h_ν = <∂H_3/∂Φ_{0,ν}>, which are linear in the magnons,
+        <Φ_{0,μ}> = Σ_ν G_{μν}(ω = 0, k = 0) h_ν^*.
+    The magnons must be gapped at k = 0.
+
+    returns: (num_sublattices,) numpy array
+    """
+    eigws_BZ, eigvs_BZ = flatten_momentum_axes(eigensystem_BZ)
+    eigw_Gamma, eigvs_Gamma = eigws_BZ[0], eigvs_BZ[0]
+    num_bands = len(eigw_Gamma) // 2
+
+    # interleave the annihilator and creator components to one Nambu index
+    linear_terms = np.asarray(cubic_commutator_terms).T.reshape(2*num_bands) / len(eigws_BZ)
+
+    # from the eigenbasis to the sublattice basis; there, the result does not depend on
+    # the gauge of the eigenvectors
+    bogo_metric = BOGO_METRIC(num_bands)
+    eigvs_Gamma_inv = bogo_metric @ eigvs_Gamma.conj().T @ bogo_metric
+    linear_terms = linear_terms @ eigvs_Gamma_inv
+
+    static_greens_function = compute_greens_functions_sublattice_basis(
+        np.array([0.0]), (eigw_Gamma, eigvs_Gamma), reg=0.0)[0]
+
+    return (static_greens_function @ linear_terms.conj())[::2]

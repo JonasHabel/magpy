@@ -227,6 +227,20 @@ def compute_eigensystems_and_cubic_verts(model, Q, N_BZ, gauge_rng=None):
     return *eigensystems, cubic_verts.raw_quantity
 
 
+def compute_cubic_commutator_terms(model, N_BZ, eigensystem_BZ):
+    momenta_BZ = Momenta.of_BZ(model.lattice, N_BZ)
+    _, eigvs_BZ = eigensystem_BZ
+    dim = model.lattice.dim
+    eigvs_Gamma = MSQ([eigvs_BZ[(0,)*dim][np.newaxis]], Momenta(np.zeros((1, dim))))
+
+    commutator_terms = normal_order.compute_commutator_terms_with_permutations(
+        model, Momenta(), eigvs_Gamma, momenta_BZ, MSQ(eigvs_BZ, momenta_BZ))
+    commutator_terms = normal_order.normal_order_and_symmetrize_magnon_Hamiltonians(
+        commutator_terms)
+
+    return commutator_terms.raw_quantity
+
+
 def assert_close(actual, expected, rel_tol=1e-4):
     assert actual.shape == expected.shape
     assert np.max(np.abs(actual - expected)) < rel_tol * np.max(np.abs(expected))
@@ -284,9 +298,8 @@ def test_long_long_against_exact_diagonalization(num_subl, num_cells, m):
 def test_tr_long_against_exact_diagonalization(num_subl, num_cells, m):
     """
     The susceptibility is of first order in H_3, so the expected result is the
-    derivative w.r.t. λ for H = H_2 + λ H_3. This also contains the diagram in which
-    S^{z'} couples to the magnon condensate. It is not part of
-    susceptibility_tr_long and therefore subtracted.
+    derivative w.r.t. λ for H = H_2 + λ H_3. It contains both the two-magnon bubble and
+    the coupling of S^{z'} to the magnon condensate.
     """
     model = generic_chain(num_subl)
     cluster = FockSpaceCluster(model, num_cells)
@@ -300,34 +313,31 @@ def test_tr_long_against_exact_diagonalization(num_subl, num_cells, m):
     def derivative(func, *operators):
         return (func(solution_plus, *operators) - func(solution_minus, *operators)) / (2*step)
 
-    condensate = [derivative(cluster.expectation_value, a) for a in cluster.annihilators]
-
-    def connected_correlator(A, B, condensate_A, condensate_B):
-        return derivative(cluster.correlator, A, B) \
-             - cluster.correlator(cluster.ground_state, condensate_A, condensate_B)
-
-    def condensate_spin(j):
-        a = cluster.annihilators[j]
-        return -(np.conj(condensate[j]) * a + condensate[j] * a.T)
-
+    expected_condensate = np.array([
+        derivative(cluster.expectation_value, a)
+        for a in cluster.annihilators[:num_subl]
+    ])
     expected_tr_long = cluster.fourier_transform(
         lambda i, j: np.array([
-            connected_correlator(
-                cluster.longitudinal_spin(j), S_i, condensate_spin(j), S_i)
+            derivative(cluster.correlator, cluster.longitudinal_spin(j), S_i)
             for S_i in cluster.linear_transverse_spin(i)
         ]), Q)
     expected_long_tr = cluster.fourier_transform(
         lambda i, j: np.array([
-            connected_correlator(
-                S_j, cluster.longitudinal_spin(i), S_j, condensate_spin(i))
+            derivative(cluster.correlator, S_j, cluster.longitudinal_spin(i))
             for S_j in cluster.linear_transverse_spin(j)
         ]), Q)
 
     *eigensystems, cubic_verts = \
         compute_eigensystems_and_cubic_verts(model, np.array([Q]), (num_cells,))
+    _, eigensystem_BZ, _ = eigensystems
+    commutator_terms = compute_cubic_commutator_terms(model, (num_cells,), eigensystem_BZ)
+    condensate = susceptibility_tr_long.compute_magnon_condensate(
+        eigensystem_BZ, commutator_terms)
     chi_tr_long, chi_long_tr = susceptibility_tr_long.compute_susceptibility(
-        model, FREQS, *eigensystems, cubic_verts, REG)
+        model, FREQS, *eigensystems, cubic_verts, commutator_terms, REG)
 
+    assert_close(condensate, expected_condensate)
     assert_close(chi_tr_long, expected_tr_long)
     assert_close(chi_long_tr, expected_long_tr)
 
@@ -341,12 +351,14 @@ def test_gauge_invariance():
     def compute_susceptibilities(gauge_rng):
         eigensystem_k, eigensystem_BZ, eigensystem_minus_k_minus_BZ, cubic_verts = \
             compute_eigensystems_and_cubic_verts(model, Q, (4, 3), gauge_rng)
+        commutator_terms = compute_cubic_commutator_terms(model, (4, 3), eigensystem_BZ)
+
         return [
             susceptibility_tr_tr.compute_susceptibility(
                 model, freqs, eigensystem_k, eigensystem_BZ, REG),
             *susceptibility_tr_long.compute_susceptibility(
                 model, freqs, eigensystem_k, eigensystem_BZ,
-                eigensystem_minus_k_minus_BZ, cubic_verts, REG),
+                eigensystem_minus_k_minus_BZ, cubic_verts, commutator_terms, REG),
             susceptibility_long_long.compute_susceptibility(
                 model, freqs, eigensystem_BZ, eigensystem_minus_k_minus_BZ, REG),
         ]
@@ -364,6 +376,7 @@ def test_free_greens_function_from_greens_functions_module():
     model = generic_chain(2)
     eigensystem_k, eigensystem_BZ, eigensystem_minus_k_minus_BZ, cubic_verts = \
         compute_eigensystems_and_cubic_verts(model, np.array([0.7]), (3,))
+    commutator_terms = compute_cubic_commutator_terms(model, (3,), eigensystem_BZ)
 
     bogo_signs = np.diag(BOGO_METRIC(2))
     greens_functions = compute_interacting_single_magnon_propagator(
@@ -376,7 +389,8 @@ def test_free_greens_function_from_greens_functions_module():
                 model, FREQS, eigensystem_k, eigensystem_BZ, REG, **kwargs),
             *susceptibility_tr_long.compute_susceptibility(
                 model, FREQS, eigensystem_k, eigensystem_BZ,
-                eigensystem_minus_k_minus_BZ, cubic_verts, REG, **kwargs),
+                eigensystem_minus_k_minus_BZ, cubic_verts, commutator_terms, REG,
+                **kwargs),
         ]
 
     for chi, expected in zip(
