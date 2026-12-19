@@ -1,11 +1,13 @@
 import numpy as np
+import pytest
 from magpy.largeS import normal_order
 from magpy.largeS import eigenspace
 from magpy.largeS import momentum_space
 from magpy.largeS import real_space
 from magpy.largeS import LSWT
-from magpy.lattice import BravaisLattice
-from magpy.interactions import Interaction
+from magpy.lattice import BravaisLattice, ChainLattice
+from magpy.interactions import Interaction, NthNearestNeighborHeisenbergInteraction
+from magpy.models import Model
 from magpy.momenta_utils import MSQ, Momenta
 from . import test_models
 
@@ -463,3 +465,46 @@ def test_BdG_ground_state_correction_due_to_commutator_term():
     expected_comm_terms = np.array([
 
     ])
+
+
+
+def AFM_Heisenberg_chain_equal_spins(J, S):
+    lattice = ChainLattice(2)
+
+    return Model(
+        lattice,
+        interactions=[NthNearestNeighborHeisenbergInteraction(lattice, n=1, J=J)],
+        classical_ground_state=np.array([[0, 0, S], [0, 0, -S]]),
+    )
+
+
+@pytest.mark.parametrize("J, S", [(1.3, 0.5), (0.7, 2.0)])
+@pytest.mark.parametrize("N", [8, 400])
+def test_commutator_term_order_0_is_zero_point_energy_AFM_chain(J, S, N):
+    """
+    The order-0 commutator term is the constant from normal ordering the quadratic Hamiltonian in the Bogoliubov
+    basis, i.e. the LSWT zero-point energy. For H = J sum_<ij> S_i.S_j on the two-site chain (N cells):
+    A = 2JS, |B_k| = 2JS |cos(k/2)|, omega_k = 2JS |sin(k/2)| (two bands), and
+    E_zp = 1/2 sum_k (2 omega_k - Tr A) = sum_k (omega_k - 2JS), which tends to JS (2/pi - 1) per site.
+
+    The grid avoids Gamma: the Goldstone mode there makes the Bogoliubov eigenvectors diverge, and the commutator
+    term (which needs them, unlike E_zp) is lost to cancellation.
+    """
+    model = AFM_Heisenberg_chain_equal_spins(J, S)
+    ks_BZ = (2*np.pi * (np.arange(N) + 0.5) / N).reshape(N, 1)
+    _, eigvs_BZ = LSWT.get_eigensystems_momentum_space(model, Momenta(ks_BZ), strip=True)
+    args = (model, np.zeros((0, 1)), np.zeros((0, 4, 4)), ks_BZ, eigvs_BZ.raw_quantity)
+
+    comm_term = normal_order.compute_commutator_term_with_permutations(*args)
+    comm_term_HF = normal_order.compute_commutator_term_with_permutations_Hartree_Fock(*args)
+    comm_term_nosym = normal_order.normal_order_and_symmetrize_magnon_Hamiltonian(comm_term)
+
+    omegas = 2*J*S * np.abs(np.sin(ks_BZ[:, 0] / 2))
+    zero_point_energy = np.sum(omegas - 2*J*S)
+
+    for term in [comm_term, comm_term_HF, comm_term_nosym]:
+        assert term.shape == (1,)
+        assert np.allclose(term, zero_point_energy, rtol=1e-9, atol=0)
+
+    if N >= 400:
+        assert np.isclose(comm_term[0].real / (2*N), J*S * (2/np.pi - 1), rtol=1e-4)
