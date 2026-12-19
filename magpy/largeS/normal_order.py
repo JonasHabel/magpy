@@ -154,6 +154,12 @@ def compute_commutator_term_with_permutations(
             if order >= 1 else np.array([k_BZ, -k_BZ])
         eigvs_conserved = [*eigvs, eigv_BZ, eigv_minus_BZ]
 
+        # band trace over the commuted operators, done before the eigenbasis transform:
+        # M_cd = sum_n eigv_BZ[c, 2n] eigv_minus_BZ[d, 2n+1]
+        # (annihilator on the k_BZ leg, creator on the -k_BZ leg); independent of the permutation
+        commuted_operators_trace = \
+            eigv_BZ[:, ANNIHILATOR::2] @ eigv_minus_BZ[:, CREATOR::2].T
+
         for nperm, (permutation, inv_permutation) in enumerate(permutations_and_inv_permutations):
             #print(f"    permutation: {nperm} / {permutation} -- {datetime.now()}")
             ks_permuted = permute(ks_conserved, permutation)
@@ -163,29 +169,33 @@ def compute_commutator_term_with_permutations(
                 momentum_space.compute_magnon_Hamiltonian(
                     model, ks_permuted, interaction_Hamiltonian_real_space)
             #print(f"        momentum space: done -- {datetime.now()}")
-            commutator_term_loop_contrib_eigenspace = \
-                eigenspace.compute_magnon_Hamiltonian(
-                    eigvs_permuted, 
-                    commutator_term_loop_contrib_mom_space)
-            #print(f"        eigenspace: done -- {datetime.now()}")
-            
+
+            # contract the commuted legs with the band trace in momentum space;
+            # the remaining legs keep their order
             commuted_operator_idx_1 = inv_permutation[-2]
             commuted_operator_idx_2 = inv_permutation[-1]
-            commuted_operators_ph_idx = (
-                *((slice(None),) * commuted_operator_idx_1),
-                slice(ANNIHILATOR, None, 2), # commuted_operator_idx_1
-                *((slice(None),) * (commuted_operator_idx_2 - commuted_operator_idx_1 - 1)),
-                slice(CREATOR, None, 2),     # commuted_operator_idx_2
+            commutator_term_loop_contrib_traced = np.tensordot(
+                commutator_term_loop_contrib_mom_space,
+                commuted_operators_trace,
+                axes=[[commuted_operator_idx_1, commuted_operator_idx_2], [0, 1]],
             )
-            
+
+            # transform only the remaining legs into the eigenbasis
+            eigvs_remaining = [
+                eigv for n, eigv in enumerate(eigvs_permuted)
+                if n not in (commuted_operator_idx_1, commuted_operator_idx_2)
+            ]
+            commutator_term_loop_contrib_eigenspace = \
+                eigenspace.compute_magnon_Hamiltonian(
+                    eigvs_remaining,
+                    commutator_term_loop_contrib_traced)
+            #print(f"        eigenspace: done -- {datetime.now()}")
+
             # woco = without commuted operators
             permutation_woco = tuple(x for x in permutation if x < order)
             nperm_woco = permutations_woco.index(permutation_woco)
-            commutator_term[nperm_woco] += np.trace(  # trace over band indices
-                commutator_term_loop_contrib_eigenspace[commuted_operators_ph_idx],
-                axis1=commuted_operator_idx_1, axis2=commuted_operator_idx_2
-            )
-        
+            commutator_term[nperm_woco] += commutator_term_loop_contrib_eigenspace
+
     return commutator_term
 
 
@@ -262,7 +272,8 @@ def compute_commutator_term_with_permutations_Hartree_Fock(
         assert all([
             len(term.sites) == 0 for term in commutator_terms_real_space
         ])
-        return np.array([num_ks_BZ * np.sum(
+        # builtin sum: np.sum of a generator is an error in numpy 2 (older numpy fell back to the builtin)
+        return np.array([num_ks_BZ * sum(
             term.interaction_tensor for term in commutator_terms_real_space
         )])
 
